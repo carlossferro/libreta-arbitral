@@ -573,28 +573,45 @@ function pararTodo(){
   SUBS.forEach(f=>{ try{ f(); }catch(e){} }); SUBS = [];
   S.personas = {}; S.equipos = {}; S.pabellones = {}; S.partidos = {}; S.tarifas = {}; S.loaded.p = false; F = null; DB = null;
 }
+function crearYo(){
+  const nombre = (S.nombreAlta || AUTH?.currentUser?.displayName || (S.email||'').split('@')[0] || 'Yo').trim();
+  saveCat('personas', 'yo', {nombre, apodo:nombre, arb:true, of:true});
+}
+const ERR_DB = {
+  'permission-denied':'La base de datos no da permiso. Revisa que las reglas de Firestore estén publicadas.',
+  'unavailable':'No hay conexión con la base de datos. Revisa internet; lo que apuntes se subirá cuando vuelva.',
+  'failed-precondition':'La base de datos no está lista. Revisa que Firestore esté creado en Firebase.',
+  'not-found':'No se encuentra la base de datos de Firestore.',
+  'unauthenticated':'Tu sesión ha caducado. Sal y vuelve a entrar.'
+};
+function errDB(e){ S.dbError = e?.code || e?.message || 'desconocido'; S.loaded.p = true; softRender(); }
+function avisoDB(){
+  if(S.dbError) return `<div class="banner">${esc(ERR_DB[S.dbError] || 'No se puede abrir tu libreta.')} <span class="small">(código: ${esc(S.dbError)})</span></div>`;
+  if(S.lento && !S.servidor) return `<div class="banner">Está tardando en conectar con la base de datos. Si sigue así, revisa la conexión y recarga.</div>`;
+  return '';
+}
 async function arrancar(u){
   pararTodo();
-  USERID = u.uid; S.email = u.email || ''; S.tab = 'lista'; S.q = '';
+  USERID = u.uid; S.email = u.email || ''; S.tab = 'lista'; S.q = ''; S.dbError = null; S.servidor = false; S.lento = false;
   DB = { doc: p=>FS.doc('usuarios/'+USERID+'/'+p), collection: p=>FS.collection('usuarios/'+USERID+'/'+p) };
   ocultarAcceso(); render();
-  // La primera vez: tu ficha y los pabellones de partida
-  try{
-    const ps = await DB.doc('catalogo/personas').get();
-    if(!ps.exists || !(ps.data().items||{}).yo){
-      const nombre = (S.nombreAlta || u.displayName || (u.email||'').split('@')[0] || 'Yo').trim();
-      DB.doc('catalogo/personas').set({items:{yo:{nombre, apodo:nombre, arb:true, of:true}}}, {merge:true}).catch(failWrite);
-    }
-    const pb = await DB.doc('catalogo/pabellones').get();
-    if(!pb.exists) DB.doc('catalogo/pabellones').set({items:PABELLONES_BASE}).catch(failWrite);
-  }catch(e){}
+  const t = setTimeout(()=>{ S.lento = true; softRender(); }, 8000); SUBS.push(()=>clearTimeout(t));
   ['personas','equipos','pabellones'].forEach(k=>{
-    SUBS.push(DB.doc('catalogo/'+k).onSnapshot(s=>{ S[k] = s.exists ? {...(s.data().items||{})} : {}; softRender(); }, ()=>{}));
+    SUBS.push(DB.doc('catalogo/'+k).onSnapshot(s=>{
+      S[k] = s.exists ? {...(s.data().items||{})} : {};
+      if(!s.metadata.fromCache){
+        S.servidor = true; S.dbError = null;
+        // La primera vez: tu ficha y los pabellones de partida
+        if(k==='personas' && !S.personas.yo) crearYo();
+        if(k==='pabellones' && !s.exists) DB.doc('catalogo/pabellones').set({items:PABELLONES_BASE}).catch(failWrite);
+      }
+      softRender();
+    }, errDB));
   });
-  SUBS.push(DB.doc('config/tarifas').onSnapshot(s=>{ S.tarifas = s.exists ? (s.data().temporadas||{}) : {}; softRender(); }, ()=>{}));
+  SUBS.push(DB.doc('config/tarifas').onSnapshot(s=>{ S.tarifas = s.exists ? (s.data().temporadas||{}) : {}; softRender(); }, errDB));
   SUBS.push(DB.collection('partidos').onSnapshot(s=>{
     const o = {}; s.docs.forEach(d=>o[d.id]=d.data()); S.partidos = o; S.loaded.p = true; softRender();
-  }, ()=>{ S.loaded.p = true; softRender(); }));
+  }, errDB));
 }
 /* ---------- Acceso (correo y contraseña) ---------- */
 let modoAlta = false;
@@ -676,7 +693,7 @@ function render(){
 }
 
 function needYo(){
-  return '';
+  return avisoDB();
   const ps = live(S.personas);
   if(!ps.length) return '';
   return `<div class="sec"><div class="h">¿Quién eres?</div><p class="muted small" style="margin:0">Elige tu nombre para ver tus partidos y tus cuentas. Cada persona que use la app tiene su propia libreta.</p>${comboHTML('yo','', 'Tu nombre…')}</div>`;
@@ -719,7 +736,7 @@ function viewLista(){
   html += `<div class="seg">${temps.map(t=>`<button type="button" class="chip" data-temp="${t}" aria-pressed="${!q && S.temp===t}">${tempLarga(t)}</button>`).join('')}<button type="button" class="chip" id="pend" aria-pressed="${S.soloPend}">Pendiente de cobro</button>${nFalta||S.soloFalta?`<button type="button" class="chip" id="falta" aria-pressed="${!!S.soloFalta}">Sin completar${nFalta?' ('+nFalta+')':''}</button>`:''}</div>`;
   if(nFalta && !S.soloFalta && !q) html += `<div class="banner">Tienes ${nFalta} partido${nFalta===1?'':'s'} sin completar (falta el resultado o alguna nota). Pulsa «Sin completar» para verlos.</div>`;
   if(q) html += `<p class="muted small" style="margin:10px 0 0">${rows.length} partido${rows.length===1?'':'s'} con «${esc(q)}» en todas las temporadas</p>`;
-  if(!S.yo || !P(S.yo)) return html;
+  if(!S.yo || !P(S.yo)) return html + (S.dbError ? '' : '<div class="empty">Cargando tus datos…</div>');
   if(!rows.length){
     html += S.soloFalta ? `<div class="empty">No tienes partidos sin completar.</div>` : q ? `<div class="empty">No hay ningún partido con «${esc(q)}».</div>` : `<div class="empty">Todavía no hay partidos en ${tempLarga(S.temp)}.<br>Pulsa <b>+ Partido</b> para apuntar el primero.</div>`;
     return html;
@@ -812,7 +829,7 @@ function siguienteDesde(p){
   return f;
 }
 function openForm(id, preset){
-  if(!S.yo || !P(S.yo)){ toast('Cargando tus datos…'); return; }
+  if(!P(S.yo)){ if(!DB){ toast('Cargando tus datos…'); return; } crearYo(); }
   F = id ? JSON.parse(JSON.stringify({...S.partidos[id], id})) : (preset || nuevoF());
   F.eq = F.eq || {}; F.incid = F.incid || [];
   window.scrollTo(0,0); render();

@@ -1,5 +1,5 @@
 // Libreta Arbitral: guarda la app para que abra rápido y sin cobertura.
-const CACHE = 'libreta-v1';
+const CACHE = 'libreta-v2';
 const BASE = ['./', './index.html', './manifest.webmanifest', './firebase-config.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 self.addEventListener('install', e => {
